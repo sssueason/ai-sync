@@ -224,10 +224,18 @@ export function assessWorktree(repo, { rules = BUILTIN_RULES, apply = false, pro
       //   与 sync/state/tick-<machine>.json 同一性质（每机唯一写者、被设计成要跨机可见）。
       //   **别人的**机器配置仍归 home。风险不升：改自己机器配置 ≠ 能执行代码（代码面全拦），
       //   而"调整自己这台机的同步范围"本机本来就能做。
-      const ownCfg = `sync/machines/${machine}.json`;
+      // ★ 2026-11-12 扩展（对端 macOS 反馈 + 用户裁决）：把「本机自己的值文件」推广到 MCP 机器值
+      //   `mcp/machines/<machine>.json`。理由与下面这段完全相同：它是**本机唯一写者**的 live 值
+      //   （node / npm 全局 / uv / 浏览器路径），不是可执行代码；而共享条目一旦引入机器专属占位符
+      //   （`${OBSCURA_CDP}` 2026-11-01、`${UV}` 2026-11-12，两次），没有这条出口，对端只剩三条路：
+      //   越权提交 / 等 home 代填 / 脏 worktree 顶死 tick。**别人的**值文件、`mcp/servers.json` 与
+      //   渲染器仍在保护清单内（那是三端共用的输入，会被渲染进各端 live 配置）。
+      //   ⚠️ 三处实现必须同改：本文件 / sync/_load.ps1 的 Invoke-CommitGuard / sync/mac/mac-sync.sh。
+      const ownPaths = new Set([`sync/machines/${machine}.json`, `mcp/machines/${machine}.json`]);
       const protectedHits = stagedPaths.filter((p) => isProtected(p));
-      codeReviewPaths = protectedHits.filter((p) => p !== ownCfg);
-      if (protectedHits.includes(ownCfg)) notes.push(`[REVIEW] 本机自己的机器配置允许提交（每机唯一写者，可审计）：${ownCfg}`);
+      codeReviewPaths = protectedHits.filter((p) => !ownPaths.has(p));
+      const ownHits = protectedHits.filter((p) => ownPaths.has(p));
+      if (ownHits.length) notes.push(`[REVIEW] 本机自己的机器配置/MCP 值文件允许提交（每机唯一写者，可审计）：${ownHits.join(', ')}`);
       if (codeReviewPaths.length) {
         if (apply) for (const p of codeReviewPaths) git(repo, ['reset', '-q', '--', p]);
         notes.push(`[REVIEW] 代码路径已移出暂存区（本机 ${machine} 无提交权，需 ${homeMachine} 审核后落）：${codeReviewPaths.slice(0, 8).join(', ')}${codeReviewPaths.length > 8 ? ' …' : ''}`);
@@ -435,6 +443,29 @@ export function selftest() {
     const asHome = assessWorktree(d, { rules: BUILTIN_RULES, protected: prot, machine: 'home-box', homeMachine: 'home-box' });
     assert(asHome.ok === true, 'home 提交代码被误拦');
     assert((asHome.codeReviewPaths || []).length === 0, 'home 不该被判为需审核');
+    return d;
+  });
+
+  // 8) 治理门的**本机值文件例外**（2026-11-12 用户裁决）：`sync/machines/<m>.json` 与
+  //    `mcp/machines/<m>.json` 本机可提交；别人的值文件与 servers.json 仍归 home。
+  t('protected-own-value-files-exempt', () => {
+    const d = scratch();
+    mkdirSync(join(d, 'mcp', 'machines'), { recursive: true });
+    mkdirSync(join(d, 'sync', 'machines'), { recursive: true });
+    writeFileSync(join(d, 'mcp', 'machines', 'peer-box.json'), '{}\n');
+    writeFileSync(join(d, 'mcp', 'machines', 'home-box.json'), '{}\n');
+    writeFileSync(join(d, 'mcp', 'servers.json'), '{}\n');
+    writeFileSync(join(d, 'sync', 'machines', 'peer-box.json'), '{}\n');
+    sh(d, ['add', '-A']);
+    const prot = [{ glob: 'mcp/**', why: 'MCP 渲染器与 servers.json' }, { glob: 'sync/machines/**', why: '机器清单' }];
+    const r = assessWorktree(d, { rules: BUILTIN_RULES, protected: prot, machine: 'peer-box', homeMachine: 'home-box', apply: true });
+    assert(r.ok === true, '本机值文件不应阻塞提交');
+    assert(!r.codeReviewPaths.includes('mcp/machines/peer-box.json'), '本机 MCP 值文件被误拦：' + JSON.stringify(r.codeReviewPaths));
+    assert(!r.codeReviewPaths.includes('sync/machines/peer-box.json'), '本机机器配置被误拦：' + JSON.stringify(r.codeReviewPaths));
+    assert(r.codeReviewPaths.includes('mcp/machines/home-box.json'), '别人的值文件应仍被拦：' + JSON.stringify(r.codeReviewPaths));
+    assert(r.codeReviewPaths.includes('mcp/servers.json'), 'servers.json 应仍被拦：' + JSON.stringify(r.codeReviewPaths));
+    const staged = sh(d, ['diff', '--cached', '--name-only']).trim().split(/\r?\n/).filter(Boolean).sort();
+    assert(staged.join(',') === 'mcp/machines/peer-box.json,sync/machines/peer-box.json', '暂存区应只剩本机两个值文件，实际: ' + staged.join(','));
     return d;
   });
 

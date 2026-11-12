@@ -349,7 +349,17 @@ if (existsSync(DSH_PROFILES)) {
     const block = entries
       ? `${BEGIN}\n# 由 ${ENGINE_DISPLAY} 生成，勿在标记内手工编辑\n- insert:\n${entries}\n${END}`
       : '';
-    const expected = (before.replace(/\n*$/, '\n') + block + after.replace(/^\n*/, '\n')).replace(/^\n+/, '');
+    // 2026-11-12（对端 macOS 反馈：MCP 条目清零后，渲染器在文件尾部多留一个空行，而 dsh 宿主启动时会把它
+    // 自己去掉的空白行重写掉 ⇒ 每次重启后「渲染对账 mcp」必 FAIL 一次，且看起来像"同步坏了"）。
+    // 根因：block 为空串时，`after.replace(/^\n*/, '\n')` 会把空 after 也变成 `\n` ⇒ 结果以 `\n\n` 结尾。
+    // 修法：尾部空行折叠成恰好一个行终止符，且**沿用磁盘上该文件当前的**终止符（`text`，不是拼装结果）：
+    // 两个 profile 的实况就是混的（desktop：裸 LF 148 / CRLF 18、以 LF 结尾；web：CRLF 87 / 裸 LF 1、以 CRLF 结尾），
+    // 谁的习惯都不改；宿主哪天改写了 EOL，下一轮 expected 跟着走，不会来回翻转。
+    const tailEol = (text.match(/(\r?\n)$/) || ['\n'])[1];
+    const rawOut = before.replace(/\n*$/, '\n') + block + after.replace(/^\n*/, '\n');
+    const expected = rawOut
+      .replace(/^\n+/, '')
+      .replace(/(?:\r?\n)+$/, tailEol);
     const changed = expected !== text;
     report.push({ name: `dsh profile ${prof.name}`, path: patch, expected: '(managed block)', actual: hasBlock ? '(managed block present)' : '(legacy/unmanaged)', changed });
     if (!audit && changed) writeFileSync(patch, expected, 'utf8');
