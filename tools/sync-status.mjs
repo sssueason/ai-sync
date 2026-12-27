@@ -277,7 +277,9 @@ function engineFacts() {
   const fetchMinutes = Number(cfg?.engine?.fetchMinutes ?? 30);
   const lastFetch = existsSync(stampFile) ? Number(String(readFileSync(stampFile, 'utf8')).trim()) || 0 : 0;
   const due = Date.now() - lastFetch > fetchMinutes * 60000;
+  const altRemotes = git(['remote'], dir).split(/\r?\n/).map((s) => s.trim()).filter((r) => r && r !== 'origin');
   out.fetched = false;
+  out.fetchedVia = null;
   if (!has('--no-fetch') && due) {
     try {
       execFileSync('git', ['-C', dir, 'fetch', '-q', 'origin', out.branch], {
@@ -290,8 +292,26 @@ function engineFacts() {
       mkdirSync(dirname(stampFile), { recursive: true });
       writeFileSync(stampFile, String(Date.now()), 'utf8');
       out.fetched = true;
+      out.fetchedVia = 'origin';
     } catch (e) {
       out.fetchError = String(e.message || e).split('\n')[0];
+      /* batch 26（2026-12-27）：origin 镜像失效时自动回退备用 remote（如 proxy），
+         实测 pc-campus 的 origin=ghfast.top 失效 11 天导致引擎比对长期卡 FAIL，而同仓 proxy 可用。 */
+      for (const alt of altRemotes) {
+        try {
+          execFileSync('git', ['-C', dir, 'fetch', '-q', alt, `${out.branch}:refs/remotes/origin/${out.branch}`], {
+            encoding: 'utf8',
+            windowsHide: true,
+            timeout: 60000,
+            env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'Never' },
+          });
+          mkdirSync(dirname(stampFile), { recursive: true });
+          writeFileSync(stampFile, String(Date.now()), 'utf8');
+          out.fetched = true;
+          out.fetchedVia = alt;
+          break;
+        } catch { /* 继续尝试下一个备用 remote */ }
+      }
     }
   }
   // 注意方向：`HEAD..origin/<branch>` 才是"远端有、本地没有"= 落后。
@@ -333,15 +353,27 @@ function engineFacts() {
     } catch (e) {
       out.reachable = false;
       out.probeError = String(e.message || e).split('\n')[0];
+      for (const alt of altRemotes) {
+        try {
+          execFileSync('git', ['-C', dir, 'ls-remote', '--exit-code', alt, 'HEAD'], {
+            encoding: 'utf8', windowsHide: true, timeout: 25000,
+            env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'Never' },
+          });
+          out.reachable = true;
+          out.probeVia = alt;
+          break;
+        } catch { /* 继续尝试下一个备用 remote */ }
+      }
     }
     probeMs = Date.now() - t0;
     out.probeMs = probeMs;
   }
   if (out.trusted) {
     out.behind = rawBehind;
-    const howFresh = out.fetched ? '刚刚刷新' : `${ageMin} 分钟前刷新的远端信息`;
+    const viaNote = out.fetchedVia && out.fetchedVia !== 'origin' ? `（经备用 remote ${out.fetchedVia}）` : '';
+    const howFresh = out.fetched ? `刚刚刷新${viaNote}` : `${ageMin} 分钟前刷新的远端信息`;
     const head = out.behind === 0 ? `与 ${ref} 一致` : `落后 ${ref} ${out.behind} 个提交`;
-    out.detail = `${head}（${howFresh}${out.fetchError ? `；上次刷新失败：${out.fetchError}` : ''}）`;
+    out.detail = `${head}（${howFresh}${out.fetchError ? `；origin 刷新失败：${out.fetchError}` : ''}）`;
   } else {
     out.behind = null;
     out.detail = out.reachable === false
@@ -762,6 +794,13 @@ if (tCfg?.backup?.enabled === true) {
     if (backup.ok === false) add('备份上次运行', 'FAIL', 'ok=true（成功）', `rc=${bs.exitCode ?? '?'}${bs.errors ? '：' + String(bs.errors).slice(0, 170) : ''}`);
     if (backup.attention) add('备份待处理信号', 'FAIL', 'attention=false', (backup.flags || []).join('、') || '见状态文件');
     if (backup.unreadable) add('备份读不到的文件', 'WARN', '0 个', `${backup.unreadable} 个（清单变化才升级，见 backup-restic.md §6）`);
+    /* batch 26（2026-12-27）：备份配置中已不存在的路径（scope.missing）此前未在状态页展示，
+       若重要目录改名被静默漏备则无从察觉；直接引用状态文件的 scope.missing（不重算）。 */
+    const missingPaths = Array.isArray(bs.scope?.missing) ? bs.scope.missing : [];
+    if (missingPaths.length) {
+      const preview = missingPaths.slice(0, 3).join('、') + (missingPaths.length > 3 ? ` 等 ${missingPaths.length} 项` : '');
+      add('备份范围路径存在', 'WARN', '0 个缺失', `缺失 ${missingPaths.length} 项：${preview}（请检查 sync/machines/${machine}.json）`);
+    }
     if (backup.removed) {
       /* 人工确认过的那次删除（`backup-run.mjs --ack-audit` 写的 ack，绑定告警签名）⇒ 降为 INFO：
          删除仍然**显示出来**（不是"没发生"），只是不再判红 —— 而且只有签名相符才降级，
