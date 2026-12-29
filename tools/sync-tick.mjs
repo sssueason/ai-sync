@@ -129,10 +129,12 @@ function acquireLock() {
     } catch {}
     const ageMin = old?.at ? (Date.now() - new Date(old.at.replace(' ', 'T')).getTime()) / 60000 : 999;
     let alive = false;
-    try {
-      process.kill(old?.pid ?? -1, 0);
-      alive = true;
-    } catch {}
+    if (Number.isInteger(old?.pid) && old.pid > 0) {
+      try {
+        process.kill(old.pid, 0);
+        alive = true;
+      } catch {}
+    }
     if (!alive || ageMin > 15) {
       notes.push(`抢占陈旧锁（pid=${old?.pid} alive=${alive} age=${Math.round(ageMin)}min）`);
       try {
@@ -358,18 +360,10 @@ async function main() {
     if (stats.convNote) say(`converge: ${stats.convNote}`);
   }
 
-  /* 4. 跨端状态 + 调度自愈 */
+  /* 4. 调度自愈（跨端状态推到 Step 6 末尾：等卫生 / 传输层健康 / 迁移 / 应用 / 诊断包与日志全部落盘后再推） */
   const statusTool = join(ENGINE, 'tools', 'sync-status.mjs');
 
   const schedTool = join(ENGINE, 'tools', 'sync-schedule.mjs');
-  if (existsSync(statusTool) && !DRY) {
-    const r = spawnSync(process.execPath, [statusTool, '--instance', INSTANCE, '--write-state', '--rc', String(issues.length), '--tick-at', stamp(), '--quiet'], {
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: 5 * 60 * 1000,
-    });
-    stats.stateNote = String(r.stdout || '').trim().split(/\r?\n/).filter(Boolean).pop() || '';
-  }
   /* 2026-09-18 实测踩到的坑：临时实例（fixture）跑 tick 时，这一步会把**本机的真实计划任务**改成
      对齐那个临时实例的 tick.intervalMinutes —— 注入测试因此把生产任务从 20 分钟改成了 5 分钟。
      调度对账属于"机器级副作用"，测非生产实例时必须能显式关掉（AI_SYNC_NO_SCHEDULE=1）。 */
@@ -550,6 +544,7 @@ async function main() {
 
   /* 6. 日志（格式与既有 tick 一致：一行摘要 + 渲染器末行 + 可选 conv 摘要） */
   const elapsed = Math.round((Date.now() - t0) / 1000);
+  const tickStamp = stamp();
   // 日志行可读性（2026-09-17 用户反馈"日志可读性太差"）：三个渲染器各吐一句 `render done: 0 target(s) written`
   // 纯属噪声 ⇒ 全部成功时压缩成一句；**只要有失败就保留原样**（诊断不能被压缩掉）。
   const notes3 = (() => {
@@ -563,7 +558,7 @@ async function main() {
     }
     return parts.join(' | ');
   })();
-  let line = `tick ${machine} ${stamp()} 触发=${TRIGGER} 拉取=${stats.pulled} 提交=${stats.committed} 推送=${stats.pushed} 整合失败=${stats.skipped} 耗时=${elapsed}s ${issues.length ? `rc=${issues.length}` : 'rc=0'} | ${notes3}`;
+  let line = `tick ${machine} ${tickStamp} 触发=${TRIGGER} 拉取=${stats.pulled} 提交=${stats.committed} 推送=${stats.pushed} 整合失败=${stats.skipped} 耗时=${elapsed}s ${issues.length ? `rc=${issues.length}` : 'rc=0'} | ${notes3}`;
   // 「只读机器」的跳过必须进**日志行**（2026-09-17 实测发现：它原先只打印在 stdout，而 stdout 是瞬时的、日志才是持久证据）
   if (stats.readOnly) line += ' | read-only（本机标记为只读：已本地提交，未推送）';
   if (stats.convNote) line += ` | 收敛：${String(stats.convNote).replace(/^converge done: /, '')}`;
@@ -650,6 +645,16 @@ async function main() {
       writeFileSync(join(dir, `tick-${machine}.log`), [line, ...tail].join('\n') + '\n', { flag: 'a' });
     } catch (e) {
       issues.push(`写日志失败：${e.message}`);
+    }
+    /* 在本轮所有状态（日志 / 卫生 / 传输层快照 / 迁移 / 应用 / 诊断包）全部落盘后再推送跨端状态，
+       避免 sync-state 总是滞后一轮或在移动端唤醒首轮报假红。 */
+    if (existsSync(statusTool)) {
+      const r = spawnSync(process.execPath, [statusTool, '--instance', INSTANCE, '--write-state', '--rc', String(issues.length), '--elapsed', String(elapsed), '--tick-at', tickStamp, '--quiet'], {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 5 * 60 * 1000,
+      });
+      stats.stateNote = String(r.stdout || '').trim().split(/\r?\n/).filter(Boolean).pop() || '';
     }
   }
   say(line);

@@ -32,6 +32,33 @@
       "run": { "argv": ["{node}", "{instance}/tools/syncthing-render.mjs", "--instance", "{instance}", "--apply"] },
       "timeoutSec": 120,
       "reason": "各 folder 的 .stignore 必须与 ignore-profiles.json / allow-rules.json / 机器卡一致。2026-09-23 事故：某端把 `~$*` 加进 profiles 后**另两端一个都没落地**（tick 那三个渲染器不含 .stignore 生成器）⇒ 修复到不了该到的地方，且没有任何断言看得见。判据 = 生成器的 --check（一致 rc=0；漂移/缺失/手改 rc=2）。手改过的 .stignore 会被 --apply 拒绝覆盖 ⇒ run 之后 verify 仍不过 ⇒ 该 unit 记失败（人需介入），不静默。"
+    },
+    {
+      "id": "skills-view",
+      "platforms": ["win32", "darwin", "linux"],
+      "when": { "files": ["skills-manifest.json", "skills-catalog.json", "skills-hubs/*/SKILL.md", "tools/render_skills.mjs", "tools/skill-catalog.mjs"] },
+      "verify": { "kind": "cmd", "argv": ["{node}", "{instance}/tools/render_skills.mjs", "--instance", "{instance}", "--check"], "okExit": [0] },
+      "run": { "argv": ["{node}", "{instance}/tools/render_skills.mjs", "--instance", "{instance}", "--apply"] },
+      "timeoutSec": 60,
+      "reason": "三端（Antigravity / dsh / opencode）精简技能激活视图与 WorkBuddy 全量直连入口由 render_skills.mjs 统一渲染与校验，防止全库膨胀或跨端漂移。"
+    },
+    {
+      "id": "antigravity",
+      "platforms": ["win32", "darwin", "linux"],
+      "when": { "files": ["docs/conventions.md", "agents/injection-block.md", "mcp/servers.json", "mcp/machines/*.json", "sync/machines/*.json", "skills-manifest.json", "tools/render_antigravity.mjs"] },
+      "verify": { "kind": "cmd", "argv": ["{node}", "{instance}/tools/render_antigravity.mjs", "--instance", "{instance}", "--check"], "okExit": [0] },
+      "run": { "argv": ["{node}", "{instance}/tools/render_antigravity.mjs", "--instance", "{instance}", "--apply"] },
+      "timeoutSec": 60,
+      "reason": "Antigravity (2.0 App / IDE / agy CLI) 与 Gemini CLI 的本机 live 配置（~/.gemini/GEMINI.md、~/.gemini/config/skills.json、~/.gemini/config/mcp_config.json）由实例侧 tools/render_antigravity.mjs 统一渲染（不改公开引擎，防引擎/实例渲染器分叉；未安装 ~/.gemini 的机器显式 [--] 跳过且 rc=0）。"
+    },
+    {
+      "id": "dsh-trusted-hosts",
+      "platforms": ["win32", "darwin", "linux"],
+      "when": { "files": ["tools/fix-dsh-trusted-hosts.mjs"] },
+      "verify": { "kind": "cmd", "argv": ["{node}", "{instance}/tools/fix-dsh-trusted-hosts.mjs", "--check"], "okExit": [0] },
+      "run": { "argv": ["{node}", "{instance}/tools/fix-dsh-trusted-hosts.mjs", "--apply"] },
+      "timeoutSec": 60,
+      "reason": "DSH 0.3.0+ 核心 client-connection 的 Host 栅栏：把本机 Tailscale DNSName/IPv4 与 remote-web-ui.publicBaseUrl 的 host 合并进 connection / remote-web-ui 的 trustedHosts，修复手机远程入口 403。只改 live profile（先备份），保留已有列表与注释；--check 是幂等判据。"
     }
   ],
   "_deferred": [

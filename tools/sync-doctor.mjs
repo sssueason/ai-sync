@@ -248,10 +248,10 @@ if (isMain) {
    * 报告是"每次运行新增一个"的文件，策略失效时唯一的表现就是数量悄悄涨回去。 */
   const reportsDir = join(INSTANCE, 'sync', 'reports');
   if (existsSync(reportsDir)) {
-    const md = readdirSync(reportsDir).filter((f) => f.endsWith('.md') && /-\d{8}-\d{4}\.md$/.test(f));
+    const md = readdirSync(reportsDir).filter((f) => f.endsWith('.md') && /-(\d{8}-\d{4}|\d{14})\.md$/.test(f));
     const byGroup = {};
     for (const f of md) {
-      const g = f.replace(/-\d{8}-\d{4}\.md$/, '');
+      const g = f.replace(/-(\d{8}-\d{4}|\d{14})\.md$/, '');
       byGroup[g] = (byGroup[g] || 0) + 1;
     }
     const worst = Object.entries(byGroup).sort((a, b) => b[1] - a[1])[0];
@@ -334,8 +334,11 @@ if (isMain) {
     add('备份新鲜度', fresh === null ? 'FAIL' : fresh <= 36 ? 'PASS' : 'FAIL', '≤ 36 小时内有成功快照',
       bstate ? `${fresh === null ? '时间戳解析失败' : fresh.toFixed(1) + ' 小时前'}（${bstate.snapshot?.shortId || '无快照'}）` : '没有状态文件（备份任务还没跑过？）');
     if (bstate) {
+      const acked = !bstate.attention && !!(bstate.audit?.ack?.sig && bstate.alert?.sig && bstate.audit.ack.sig === bstate.alert.sig);
       add('备份无待处理信号', bstate.attention ? 'FAIL' : 'PASS', 'attention=false',
-        bstate.attention ? `需要人看一眼：${(bstate.flags || []).join('、') || '见状态文件'}` : `${(bstate.flags || []).join('、') || '无'}`);
+        bstate.attention ? `需要人看一眼：${(bstate.flags || []).join('、') || '见状态文件'}`
+          : acked ? `已人工确认（${bstate.audit.ack.sig}，${bstate.audit.ack.at}）`
+            : `${(bstate.flags || []).join('、') || '无'}`);
       const cEvery = pol.verify?.checkEveryDays ?? 7, dEvery = pol.verify?.drillEveryDays ?? 30;
       // 演练红线按**已批准方案**写死为 35 天（方案 §6：超过 35 天没跑演练 ⇒ doctor FAIL）；
       // 30–35 天之间只 WARN（还没到方案红线，但该做了）。

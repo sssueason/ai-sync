@@ -296,7 +296,7 @@ function engineFacts() {
     } catch (e) {
       out.fetchError = String(e.message || e).split('\n')[0];
       /* batch 26（2026-12-27）：origin 镜像失效时自动回退备用 remote（如 proxy），
-         实测 pc-campus 的 origin=ghfast.top 失效 11 天导致引擎比对长期卡 FAIL，而同仓 proxy 可用。 */
+         避免单一镜像失效导致引擎比对长期卡 FAIL。 */
       for (const alt of altRemotes) {
         try {
           execFileSync('git', ['-C', dir, 'fetch', '-q', alt, `${out.branch}:refs/remotes/origin/${out.branch}`], {
@@ -438,11 +438,15 @@ for (const r of repos) {
   }
 }
 
-const tickAge = mins(parseStamp(tick.lastAt));
-if (tick.lastAt === null) add('本机 tick 有记录', 'FAIL', '有 tick 日志', '找不到 tick 日志');
-else if (tickAge > tickStaleMin) add('本机 tick 新鲜', 'FAIL', `≤ ${tickStaleMin} 分钟`, `${tickAge} 分钟前（rc=${tick.rc}）`);
-else add('本机 tick 新鲜', 'PASS', `≤ ${tickStaleMin} 分钟`, `${tickAge} 分钟前（rc=${tick.rc}）`);
-if (tick.rc !== null && tick.rc !== 0) add('本机上轮 tick rc=0', 'FAIL', 'rc=0', `rc=${tick.rc}`);
+const tickAtArg = val('--tick-at', null);
+const tickRcArg = has('--rc') && Number.isFinite(Number(val('--rc'))) ? Number(val('--rc')) : null;
+const effectiveTickAt = tickAtArg || tick.lastAt;
+const effectiveTickRc = tickRcArg !== null ? tickRcArg : tick.rc;
+const tickAge = mins(parseStamp(effectiveTickAt));
+if (effectiveTickAt === null) add('本机 tick 有记录', 'FAIL', '有 tick 日志', '找不到 tick 日志');
+else if (tickAge > tickStaleMin) add('本机 tick 新鲜', 'FAIL', `≤ ${tickStaleMin} 分钟`, `${tickAge} 分钟前（rc=${effectiveTickRc}）`);
+else add('本机 tick 新鲜', 'PASS', `≤ ${tickStaleMin} 分钟`, `${tickAge} 分钟前（rc=${effectiveTickRc}）`);
+if (effectiveTickRc !== null && effectiveTickRc !== 0) add('本机上轮 tick rc=0', 'FAIL', 'rc=0', `rc=${effectiveTickRc}`);
 
 if (!conv.present) add('收敛状态已生成', 'WARN', '有 local-<machine>.json', conv.error || '还没跑过 converge');
 else {

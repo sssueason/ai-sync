@@ -135,20 +135,22 @@ const infos = [];
 //   两台对端各收到一条"本机 tick 疑似已停"，其中一台的 daily 还被顶成 rc=10。
 //   所以本机侧先看**冻结标记**：`sync/state/.freeze-<machine>`（人在维护前放下）或活着的 `.sync.lock`
 //   （同步正在跑/被有意持有）⇒ 记 INFO「维护冻结（预期）」，**不**报 ALERT。
-function freezeReason() {
+function freezeReason({ includeLock = true } = {}) {
   const marker = join(STATE, `.freeze-${machine}`);
   if (existsSync(marker)) {
     let why = '';
     try { why = readFileSync(marker, 'utf8').trim().split(/\r?\n/)[0] || ''; } catch {}
     return `本机维护冻结标记存在（${marker}）${why ? '：' + why : ''}`;
   }
-  const lock = join(STATE, '.sync.lock');
-  if (existsSync(lock)) {
-    try {
-      const j = JSON.parse(readFileSync(lock, 'utf8'));
-      const ageMin = j?.at ? ageMinFrom(j.at) : null;
-      if (j?.pid && ageMin !== null && ageMin < 30) return `同步锁被持有（pid=${j.pid}，${Math.round(ageMin)} 分钟）⇒ 视为进行中/有意持有`;
-    } catch {}
+  if (includeLock) {
+    const lock = join(STATE, '.sync.lock');
+    if (existsSync(lock)) {
+      try {
+        const j = JSON.parse(readFileSync(lock, 'utf8'));
+        const ageMin = j?.at ? ageMinFrom(j.at) : null;
+        if (j?.pid && ageMin !== null && ageMin < 30) return `同步锁被持有（pid=${j.pid}，${Math.round(ageMin)} 分钟）⇒ 视为进行中/有意持有`;
+      } catch {}
+    }
   }
   return '';
 }
@@ -276,7 +278,8 @@ function checkSelfTransport() {
   if (TOLERANT.has(machine)) { infos.push('本机传输层：登记为**宽容同步**（移动端/按需）⇒ 不预警，仅记录'); return; }
   const ms = maintenanceOf(machine);
   if (ms && !ms.expired) { infos.push(`本机传输层：${maintText(ms)} ⇒ 不预警，仅记录`); return; }
-  const frozen = freezeReason();
+  // 传输层检查由 tick 在持锁状态下调用：只能认人工 .freeze-<machine> 标记，不能把 .sync.lock 当维护冻结。
+  const frozen = freezeReason({ includeLock: false });
   if (frozen) { infos.push(`本机传输层：${frozen} ⇒ 不预警，仅记录`); return; }
   if (broken !== null) {
     alerts.push({ key: 'self-transport-down', who: machine, what: `本机传输层健康检查没跑成（rc=${broken}）⇒ Syncthing 可能已退出/没在跑，同步实际已停（2026-09-21 实测：静默 44 分钟才被发现）。先查任务有没有**保活触发器**（实例仓 docs/transport-syncthing.md 附录 C）` });

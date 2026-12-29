@@ -64,7 +64,7 @@ if (existsSync(reportsDir)) {
   const byPrefix = new Map();
   for (const f of readdirSync(reportsDir)) {
     if (!f.endsWith('.md') || f.startsWith('.')) continue;
-    const m = /^(.*)-(\d{8}-\d{4})\.md$/.exec(f);
+    const m = /^(.*)-(\d{8}-\d{4}|\d{14})\.md$/.exec(f);
     if (!m) continue; // 命名不认识 ⇒ 不动它（宁可留着，也不误删）
     if (!byPrefix.has(m[1])) byPrefix.set(m[1], []);
     byPrefix.get(m[1]).push({ f, stamp: m[2] });
@@ -74,7 +74,9 @@ if (existsSync(reportsDir)) {
     groups++;
     items.sort((a, b) => (a.stamp < b.stamp ? 1 : -1)); // 新的在前
     items.forEach((it, i) => {
-      const iso = `${it.stamp.slice(0, 4)}-${it.stamp.slice(4, 6)}-${it.stamp.slice(6, 8)}T${it.stamp.slice(9, 11)}:${it.stamp.slice(11, 13)}:00`;
+      const iso = it.stamp.length === 14
+        ? `${it.stamp.slice(0, 4)}-${it.stamp.slice(4, 6)}-${it.stamp.slice(6, 8)}T${it.stamp.slice(8, 10)}:${it.stamp.slice(10, 12)}:${it.stamp.slice(12, 14)}`
+        : `${it.stamp.slice(0, 4)}-${it.stamp.slice(4, 6)}-${it.stamp.slice(6, 8)}T${it.stamp.slice(9, 11)}:${it.stamp.slice(11, 13)}:00`;
       const t = Date.parse(iso);
       const fresh = Number.isFinite(t) && now - t < KEEP_DAYS * 86400000;
       // 保留规则：最新 KEEP_REPORTS 个一定要留；此外 7 天内的也留，但整组不超过 MAX_KEEP 个
