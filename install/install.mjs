@@ -115,10 +115,16 @@ function runPs(ps) {
   return { ok: false, error: err || `exit ${r2.status}` };
 }
 
-/** 任务是否存在（schtasks 查询约 30ms，比启 pwsh 快得多） */
+/** 任务是否存在（优先走 schtasks 约 30ms；若 schtasks 异常返回空输出/-1，则回退 PowerShell Get-ScheduledTask） */
 function taskExists(name) {
   const r = spawnSync('schtasks', ['/query', '/tn', name], { encoding: 'utf8', windowsHide: true, timeout: 60000 });
-  return r.status === 0;
+  if (r.status === 0) return true;
+  // batch 28（2026-12-30）：实测双机 Windows 上 schtasks.exe 偶发/持续返回 4294967295(-1) 且 stdout/stderr 全空，
+  // 导致所有计划任务被误判为「不存在」。用原生 PowerShell cmdlet 兜底。
+  const safe = String(name).replace(/'/g, "''");
+  const ps = `try { $null = Get-ScheduledTask -TaskName '${safe}' -ErrorAction Stop; exit 0 } catch { exit 1 }`;
+  const p = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+  return p.status === 0;
 }
 
 /** 幂等卸载：**先查再删**。
@@ -190,18 +196,25 @@ function winActionProblems(taskXml) {
  *  所以按字节读，再依次试 UTF-16LE(BOM) → UTF-8(严格) → GBK。 */
 function readTaskXml(name) {
   const r = spawnSync('schtasks', ['/query', '/tn', name, '/xml', 'ONE'], { windowsHide: true, maxBuffer: 8 << 20 });
-  if (r.status !== 0 || !r.stdout || !r.stdout.length) return null;
-  const buf = r.stdout;
-  if (buf.length > 1 && buf[0] === 0xff && buf[1] === 0xfe) return buf.toString('utf16le').replace(/^\uFEFF/, '');
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(buf);
-  } catch {
+  if (r.status === 0 && r.stdout && r.stdout.length) {
+    const buf = r.stdout;
+    if (buf.length > 1 && buf[0] === 0xff && buf[1] === 0xfe) return buf.toString('utf16le').replace(/^\uFEFF/, '');
     try {
-      return new TextDecoder('gbk').decode(buf);
+      return new TextDecoder('utf-8', { fatal: true }).decode(buf);
     } catch {
-      return buf.toString('latin1');
+      try {
+        return new TextDecoder('gbk').decode(buf);
+      } catch {
+        return buf.toString('latin1');
+      }
     }
   }
+  // batch 28（2026-12-30）：schtasks.exe 异常返回 -1/空输出时回退 PowerShell Export-ScheduledTask（原生 UTF-8，无 GBK 乱码）
+  const safe = String(name).replace(/'/g, "''");
+  const ps = `[Console]::OutputEncoding=[Text.Encoding]::UTF8; try { Export-ScheduledTask -TaskName '${safe}' -ErrorAction Stop } catch { exit 1 }`;
+  const p = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', windowsHide: true, timeout: 15000, maxBuffer: 8 << 20 });
+  if (p.status === 0 && p.stdout && p.stdout.trim()) return p.stdout;
+  return null;
 }
 
 export function detectSchedule(instance, cfg = loadInstance(instance)) {
